@@ -1,0 +1,150 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: mockai-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mockai}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mockai_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-mockai_db}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mockai} -d ${POSTGRES_DB:-mockai_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  chromadb:
+    image: chromadb/chroma:latest
+    container_name: mockai-chromadb
+    ports:
+      - "8001:8000"
+    volumes:
+      - chroma_data:/chroma/chroma
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v2/heartbeat"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: mockai-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  docker-sandbox-dind:
+    image: docker:27-dind
+    container_name: mockai-sandbox-dind
+    privileged: true
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+    volumes:
+      - sandbox_dind_data:/var/lib/docker
+    healthcheck:
+      test: ["CMD", "docker", "info"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build: ./backend
+    container_name: mockai-backend
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      SECRET_KEY: ${SECRET_KEY:-dev-secret-key-change-in-production-min-32-chars}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mockai}:${POSTGRES_PASSWORD:-mockai_dev_password}@postgres:5432/${POSTGRES_DB:-mockai_db}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:5173","http://127.0.0.1:5173"]}
+      LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-all-MiniLM-L6-v2}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-384}
+      CHROMA_MODE: ${CHROMA_MODE:-http}
+      CHROMA_HOST: ${CHROMA_HOST:-chromadb}
+      CHROMA_PORT: ${CHROMA_PORT:-8000}
+      CHROMA_COLLECTION_NAME: ${CHROMA_COLLECTION_NAME:-mockai_documents}
+      CHROMA_PERSIST_DIRECTORY: /app/chroma_data
+      DOCUMENT_STORAGE_DIR: /app/storage/documents
+      SANDBOX_DOCKER_IMAGE: ${SANDBOX_DOCKER_IMAGE:-mockai-python-sandbox:latest}
+    volumes:
+      - document_storage:/app/storage/documents
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      chromadb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  celery_worker:
+    build: ./backend
+    container_name: mockai-celery-worker
+    command: celery -A app.core.celery_app:celery_app worker --loglevel=info
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      SECRET_KEY: ${SECRET_KEY:-dev-secret-key-change-in-production-min-32-chars}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mockai}:${POSTGRES_PASSWORD:-mockai_dev_password}@postgres:5432/${POSTGRES_DB:-mockai_db}
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-all-MiniLM-L6-v2}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-384}
+      CHROMA_MODE: ${CHROMA_MODE:-http}
+      CHROMA_HOST: ${CHROMA_HOST:-chromadb}
+      CHROMA_PORT: ${CHROMA_PORT:-8000}
+      CHROMA_COLLECTION_NAME: ${CHROMA_COLLECTION_NAME:-mockai_documents}
+      CHROMA_PERSIST_DIRECTORY: /app/chroma_data
+      DOCUMENT_STORAGE_DIR: /app/storage/documents
+      SANDBOX_DOCKER_IMAGE: ${SANDBOX_DOCKER_IMAGE:-mockai-python-sandbox:latest}
+      DOCKER_HOST: tcp://docker-sandbox-dind:2375
+    volumes:
+      - document_storage:/app/storage/documents
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      chromadb:
+        condition: service_healthy
+      docker-sandbox-dind:
+        condition: service_healthy
+
+  frontend:
+    build: ./frontend
+    container_name: mockai-frontend
+    ports:
+      - "5173:5173"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  chroma_data:
+  redis_data:
+  document_storage:
+  sandbox_dind_data:
